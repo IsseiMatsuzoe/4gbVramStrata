@@ -412,5 +412,107 @@ class SourceHash(unittest.TestCase):
                     self.assertNotEqual(setup.source_hash(("tools/vision",)), before)
 
 
+class Prebuilt(unittest.TestCase):
+    """Ready-made Qwen4 q4_lite engine download, verification, and local reuse without compilation."""
+
+    def test_qwen4_asset_uses_engine_sources_hash(self):
+        with mock.patch.multiple(
+            setup,
+            QWEN4_ASSET="strata-qwen4-windows-x64-{src}.zip",
+            source_hash=lambda parts: "abcd1234" if parts == setup.ENGINE_SOURCES else "other",
+        ):
+            self.assertEqual(setup.qwen4_asset(), "strata-qwen4-windows-x64-abcd1234.zip")
+
+    def test_get_qwen4_prebuilt_downloads_verifies_and_installs_windows_zip(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            mirror = root / "mirror"
+            mirror.mkdir()
+            asset = "strata-qwen4-windows-x64-eh1234.zip"
+            zpath = mirror / asset
+            meta = {
+                "source": "release", "version": "0.2.0", "geometry": "q4_lite",
+                "archs": [75, 80, 86, 89, 120], "cuda": "13.0", "toolkit": 13,
+                "src": "eh1234", "portable": True, "vision": "none", "vision_src": None,
+            }
+            with zipfile.ZipFile(zpath, "w") as zf:
+                zf.writestr("strata.exe", b"MZ-fake-q4-lite")
+                zf.writestr("BUILD.json", json.dumps(meta))
+
+            verified = []
+            pip_calls = []
+
+            def fake_download(url, dst, label=""):
+                Path(dst).write_bytes(zpath.read_bytes())
+
+            with mock.patch.multiple(
+                setup,
+                ROOT=root,
+                WIN=True,
+                EXE="strata.exe",
+                VEXE="strata-vision.exe",
+                QWEN4_PREBUILT_URL=str(mirror),
+                QWEN4_ASSET="strata-qwen4-windows-x64-{src}.zip",
+                source_hash=lambda parts: "eh1234",
+                driver_major=lambda gpu: 590,
+                cpu_info=lambda: (8, {"avx2"}),
+                cpu_floor=lambda flags: "",
+                download=fake_download,
+                verify_engine_archive=lambda z, a, b: verified.append((a, b)),
+                pip_cuda_libs=lambda tk=13: pip_calls.append(tk),
+                qwen4_will_not_start=lambda folder: "",
+                cuda_lib_dirs=lambda tk=13: [str(root / "cuda13")],
+                install_build_tools=lambda *a, **kw: self.fail("should not compile when prebuilt installed"),
+                ok=lambda *a, **kw: None,
+                say=lambda *a, **kw: None,
+                warn=lambda *a, **kw: None,
+            ):
+                gpu = {"arch": 89, "archs": [89], "name": "RTX 500 Ada"}
+                self.assertTrue(setup.get_qwen4_prebuilt(gpu))
+                self.assertEqual(len(verified), 1)
+                self.assertEqual(pip_calls, [13])
+                self.assertTrue((root / "engine-qwen4" / "strata.exe").is_file())
+                # build_qwen4_engine reuses the release binary without compiling even when portable=False
+                exe, dirs = setup.build_qwen4_engine(gpu, 13, True, portable=False, vision="none")
+                self.assertEqual(exe, root / "engine-qwen4" / "strata.exe")
+                self.assertEqual(dirs, [str(root / "cuda13")])
+
+    def test_get_qwen4_prebuilt_rejects_wrong_geometry(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            mirror = root / "mirror"
+            mirror.mkdir()
+            asset = "strata-qwen4-windows-x64-eh1234.zip"
+            zpath = mirror / asset
+            with zipfile.ZipFile(zpath, "w") as zf:
+                zf.writestr("strata.exe", b"MZ-wrong")
+                zf.writestr("BUILD.json", json.dumps({
+                    "source": "release", "geometry": "flash_next", "archs": [86, 89], "src": "eh1234",
+                }))
+            warns = []
+            with mock.patch.multiple(
+                setup,
+                ROOT=root,
+                WIN=True,
+                EXE="strata.exe",
+                QWEN4_PREBUILT_URL=str(mirror),
+                QWEN4_ASSET="strata-qwen4-windows-x64-{src}.zip",
+                source_hash=lambda parts: "eh1234",
+                driver_major=lambda gpu: 590,
+                cpu_info=lambda: (8, {"avx2"}),
+                cpu_floor=lambda flags: "",
+                download=lambda url, dst, label="": Path(dst).write_bytes(zpath.read_bytes()),
+                verify_engine_archive=lambda z, a, b: None,
+                ok=lambda *a, **kw: None,
+                say=lambda *a, **kw: None,
+                warn=lambda msg, *a, **kw: warns.append(msg),
+            ):
+                self.assertFalse(setup.get_qwen4_prebuilt({"arch": 89, "archs": [89]}))
+                self.assertFalse((root / "engine-qwen4" / "strata.exe").exists())
+                self.assertTrue(warns)
+
+
 if __name__ == "__main__":
     unittest.main()
