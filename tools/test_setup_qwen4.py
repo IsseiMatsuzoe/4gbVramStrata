@@ -513,6 +513,81 @@ class Prebuilt(unittest.TestCase):
                 self.assertFalse((root / "engine-qwen4" / "strata.exe").exists())
                 self.assertTrue(warns)
 
+    def test_get_qwen4_prebuilt_rejects_unverified_and_unstartable(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            mirror = root / "mirror"
+            mirror.mkdir()
+            asset = "strata-qwen4-windows-x64-eh1234.zip"
+            zpath = mirror / asset
+            with zipfile.ZipFile(zpath, "w") as zf:
+                zf.writestr("strata.exe", b"MZ-fake")
+                zf.writestr("BUILD.json", json.dumps({
+                    "source": "release", "geometry": "q4_lite", "archs": [89], "src": "eh1234",
+                }))
+
+            def _raise_unverified(z, a, b):
+                raise setup.UnverifiedEngine("sha256 mismatch")
+
+            common = dict(
+                ROOT=root, WIN=True, EXE="strata.exe",
+                QWEN4_PREBUILT_URL=str(mirror),
+                QWEN4_ASSET="strata-qwen4-windows-x64-{src}.zip",
+                source_hash=lambda parts: "eh1234",
+                driver_major=lambda gpu: 590,
+                cpu_info=lambda: (8, {"avx2"}),
+                cpu_floor=lambda flags: "",
+                download=lambda url, dst, label="": Path(dst).write_bytes(zpath.read_bytes()),
+                pip_cuda_libs=lambda tk=13: None,
+                ok=lambda *a, **kw: None, say=lambda *a, **kw: None, warn=lambda *a, **kw: None,
+            )
+            with mock.patch.multiple(setup, verify_engine_archive=_raise_unverified, **common):
+                self.assertFalse(setup.get_qwen4_prebuilt({"arch": 89, "archs": [89]}))
+                self.assertFalse((root / "engine-qwen4" / "strata.exe").exists())
+
+            with mock.patch.multiple(setup, verify_engine_archive=lambda z, a, b: None,
+                                     qwen4_will_not_start=lambda folder: "missing cublas64_13.dll", **common):
+                self.assertFalse(setup.get_qwen4_prebuilt({"arch": 89, "archs": [89]}))
+                self.assertFalse((root / "engine-qwen4" / "strata.exe").exists())
+
+    def test_update_qwen4_engine_tries_prebuilt_before_local_compile(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            eng = root / "engine-qwen4"
+            eng.mkdir()
+            (eng / "strata.exe").write_text("old", encoding="utf-8")
+            (eng / "BUILD.json").write_text(json.dumps({
+                "source": "release", "geometry": "q4_lite", "archs": [89], "toolkit": 13, "src": "old-src",
+            }), encoding="utf-8")
+            cfg_path = root / "strata-qwen4-ud-iq2_xxs.json"
+            cfg = {"exe": str(eng / "strata.exe"), "lib_dirs": [], "args": []}
+            prebuilt_calls = []
+
+            def fake_prebuilt(gpu):
+                prebuilt_calls.append(gpu)
+                (eng / "strata.exe").write_text("new", encoding="utf-8")
+                (eng / "BUILD.json").write_text(json.dumps({
+                    "source": "release", "geometry": "q4_lite", "archs": [89], "toolkit": 13,
+                    "src": "new-src", "portable": True,
+                }), encoding="utf-8")
+                return True
+
+            with mock.patch.multiple(
+                setup,
+                ROOT=root, WIN=True, EXE="strata.exe",
+                source_hash=lambda parts: "new-src",
+                gpu_info=lambda idx=None: {"arch": 89, "archs": [89], "name": "RTX 500 Ada"},
+                get_qwen4_prebuilt=fake_prebuilt,
+                cuda_lib_dirs=lambda tk=13: [str(root / "cu13")],
+                install_build_tools=lambda *a, **kw: self.fail("should not compile when prebuilt updates engine"),
+                ok=lambda *a, **kw: None, say=lambda *a, **kw: None, warn=lambda *a, **kw: None,
+            ):
+                setup.update_qwen4_engine(cfg, yes=True, cfg_path=cfg_path)
+            self.assertEqual(len(prebuilt_calls), 1)
+            self.assertEqual(cfg["lib_dirs"], [str(root / "cu13")])
+            self.assertTrue(cfg_path.is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

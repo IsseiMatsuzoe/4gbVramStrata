@@ -335,13 +335,15 @@ jobs:
         run: |
           set -eu
           rm -f dist/SHA256SUMS-windows.txt
-          for f in dist/SHA256SUMS-windows-fourgbvram.txt dist/SHA256SUMS-windows-qwen4.txt; do
-            if [ -f "$f" ]; then
-              cat "$f" >> dist/SHA256SUMS-windows.txt
-              rm -f "$f"
-            fi
-          done
-          cat dist/SHA256SUMS-windows.txt
+          if [ -f dist/SHA256SUMS-windows-fourgbvram.txt ] && [ -f dist/SHA256SUMS-windows-qwen4.txt ]; then
+            cat dist/SHA256SUMS-windows-fourgbvram.txt dist/SHA256SUMS-windows-qwen4.txt > dist/SHA256SUMS-windows.txt
+            rm -f dist/SHA256SUMS-windows-fourgbvram.txt dist/SHA256SUMS-windows-qwen4.txt
+            cat dist/SHA256SUMS-windows.txt
+          else
+            # Partial single-target dispatch: keep the scoped checksum file so a tagged upload never clobbers
+            # the combined SHA256SUMS-windows.txt from a full release build.
+            cat dist/SHA256SUMS-windows-*.txt
+          fi
           ls -lh dist/
 
       - name: Upload combined Windows release artifacts
@@ -358,5 +360,5 @@ jobs:
         run: |
           set -eu
           shopt -s nullglob
-          assets=(dist/*.zip dist/SHA256SUMS-windows.txt)
+          assets=(dist/*.zip dist/SHA256SUMS-windows*.txt)
           gh release upload "$TAG" "${assets[@]}" --clobber
